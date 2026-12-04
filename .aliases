@@ -6,6 +6,10 @@
 # is hard-fixed to localhost:54545. Log in there once; the token persists in
 # .claude-data/ and every other session reuses it. UPLOAD_DIR is each project's
 # gitignored uploads/ inbox; move files out of there to commit them.
+# devbox launcher pin for the HOST shell (homelab FU-240): the same version as the Dockerfile's
+# `ENV DEVBOX_USE_VERSION` — bump both in one commit. Unpinned, the native launcher fetches the
+# newest release on its own and the host drifts from the jail/CI/agents (lock flip-flops).
+export DEVBOX_USE_VERSION=0.23.0
 alias jail-pin='~/Projects/tools/pin-aliases.sh'   # review this file's diff, then pin it for the host shell
 alias main='JAIL_NAME=main UPLOAD_DIR=/workspace/uploads docker compose -f ~/Projects/docker-compose.yml run --rm -p 127.0.0.1:8000:8000 -p 127.0.0.1:54545:54545 claude'
 alias car-fleet='JAIL_NAME=car-fleet UPLOAD_DIR=/workspace/car-fleet/uploads docker compose -f ~/Projects/docker-compose.yml run --rm -p 127.0.0.1:8001:8000 claude bash -c "cd /workspace/car-fleet && exec claude"'
