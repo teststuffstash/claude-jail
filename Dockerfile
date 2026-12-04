@@ -60,7 +60,8 @@ RUN curl -fsSL https://get.jetify.com/devbox | bash -s -- -f && \
 # bakes (homelab docker/arc-runner/Dockerfile ARG DEVBOX_VERSION) — CI's weekly `devbox update`
 # is what writes the committed lock. Bump both in one change, with the lock. homelab's Renovate
 # moves the runner ARG (the `devbox CLI` group) but is not installed on this repo, so this line
-# follows by hand in the same week; it takes effect on the next jail rebuild.
+# follows by hand in the same week; it takes effect on the next jail rebuild. The host pins the same
+# version through `.aliases` (`export DEVBOX_USE_VERSION`, live after `jail-pin`) — bump both together.
 ENV DEVBOX_USE_VERSION=0.23.0
 ENV PATH="/nix/var/nix/profiles/default/bin:${PATH}"
 
