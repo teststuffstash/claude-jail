@@ -432,6 +432,45 @@ pass `JAIL_BROWSER_MCP_URL` only when it succeeded. The Codex entrypoint registe
 `[mcp_servers.browser] url = …` in the persistent `config.toml` (`tools/mcp-register.py
 codex`, baked into the image), so a Codex session sees the same `browser` tools.
 
+## Host metrics (node-exporter, mutual TLS only)
+
+Is the machine the jails run on the bottleneck? The compose service `node-exporter` runs the
+upstream Prometheus node-exporter against the host (CPU / memory / disk pressure, CPU clock
+speeds, temperatures, disk and filesystem stats) for a Prometheus elsewhere on your LAN to
+scrape. It is optional and never started by a jail launch.
+
+It uses host networking, so its port (9100) is open on every network the machine joins. It is
+therefore closed by construction rather than by a firewall rule you would have to remember:
+the exporter only ever starts with a web config that **requires a client certificate**
+(`tools/node-exporter-web.yml`), and it does not start at all until both halves of the trust
+exist. A client without a certificate from the CA you trusted does not get past the TLS
+handshake; there is no plaintext mode.
+
+Two public certificates cross between the machines, and no private key does:
+
+```bash
+tools/jail-metrics.sh init             # this host's key + self-signed server certificate
+tools/jail-metrics.sh server-cert      # print it: the scraper pins this certificate
+tools/jail-metrics.sh trust ca.pem     # the CA that signs the scraper's client certificate
+tools/jail-metrics.sh up               # start it, then prove it refuses a client with no certificate
+tools/jail-metrics.sh status | check | logs -f | down | pull
+```
+
+On the Prometheus side the scrape needs `scheme: https` and a TLS config with three things:
+this host's `server.crt` as the CA, `server_name: jail-node-exporter` (the certificate's
+name, so the scrape does not depend on the host's address, and another device that takes over
+that address fails the handshake), and a client certificate and key signed by the CA you
+passed to `trust`. Use a CA that signs nothing but that client certificate: the exporter
+admits whatever it signs.
+
+State lives in `~/Projects/.node-exporter/` (gitignored, mode 0700). Replacing a certificate
+takes effect on the next `up`. `init --force` makes a new server key, after which the scraper
+must pin the new certificate. The exporter follows the upstream container recipe (host
+network, host PID namespace, the host's root read-only at `/host`) and runs as the image's
+`nobody`, read-only, with no capabilities; it comes back after a reboot (`restart:
+unless-stopped`). What the container cannot see: systemd unit states and per-process
+accounting. Offline tests: `python3 tools/test_jail_metrics.py`.
+
 ## Updates and validation
 
 Restart containers for mount, environment or startup-card changes. Reload `.aliases`
