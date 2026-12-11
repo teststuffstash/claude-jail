@@ -53,7 +53,7 @@ project's Devbox configuration for project tools.
 The host supplies Docker with Compose, the Projects checkout, and the shared
 `/nix` store. Codex's runtime env-file option requires Compose support for
 `docker compose run --env-from-file`. The image includes Claude Code, git, gh,
-tea, Python, sudo, and Devbox (login shell bash); the Codex target adds the full native Codex package from the **latest** GitHub release.
+Python, sudo, and Devbox (login shell bash); the Codex target adds the full native Codex package from the **latest** GitHub release.
 `.dockerignore` excludes sibling repositories and secrets from the image context.
 
 Docker is the jail boundary. Mono sessions can read/write all mounted Projects
@@ -284,8 +284,12 @@ entry for `forgejo.teststuff.net` (that key, host key pinned in
 [tools/forgejo_known_hosts](tools/forgejo_known_hosts)), imports the GPG key, and signs
 commits and tags in any repository with a Forgejo remote via `includeIf hasconfig` in a
 container-local `GIT_CONFIG_GLOBAL` that includes the mounted `~/.gitconfig`. GitHub
-repositories stay unsigned. Stack jails get none of this: the key reaches every personal
-Forgejo repository, so a stack needing one gets a per-repository deploy key.
+repositories stay unsigned. Stack jails and scoped seats get none of this: the key reaches every personal
+Forgejo repository. A scoped jail that needs Forgejo gets its own per-scope bot user with a
+token minted at launch, reaching only its declared repositories (homelab
+[`tofu/forgejo/README.md`](https://github.com/teststuffstash/homelab/blob/master/tofu/forgejo/README.md)).
+No jail gets a Forgejo API token from `.env`: repositories are created by that root, never
+through the API from a session.
 
 Jails run bash (login shell and `SHELL`), the shell the Bash tool and Codex run commands
 through. Claude jails persist bash history (mono: `.claude-data.bash_history`; stack:

@@ -39,3 +39,7 @@ seat card by design.
 - Credential boundary (HARD RULE): no credential in any jail may reach beyond the
   `teststuffstash` org — fine-grained PATs with that resource owner, or App installation
   tokens.
+- Forgejo credential boundary (HARD RULE): a scoped jail's Forgejo credential reaches only
+  its declared repos; only the mono jail holds the operator's Forgejo identity (SSH + GPG,
+  `tools/jail-entrypoint.sh`). Repos are created by homelab's `tofu/forgejo`, never from a
+  session's API token.

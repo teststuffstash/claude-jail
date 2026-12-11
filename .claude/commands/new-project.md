@@ -74,17 +74,23 @@ mono-jail alias (next free port), as in Kind 1 step 2 but with the
 
 ## Kind 3 — Forgejo repo
 
-Forge mechanics (jail-owned — Forgejo is not in homelab's GitHub IaC):
+Forgejo repos are IaC-managed too (homelab `tofu/forgejo`, ADR-173) — do NOT create one through
+the API or a CLI. The recipe's home is
+[homelab `tofu/forgejo/README.md`](../../homelab/tofu/forgejo/README.md) ("Add a Forgejo-only
+repo"); in short:
 
-- Org (idempotent, 422 = exists): `curl -fsS -H "Authorization: token ${FORGEJO_TOKEN}" -H
-  'Content-Type: application/json' -d '{"username":"<owner>","visibility":"<vis>"}'
-  https://forgejo.teststuff.net/api/v1/orgs || true`
-- Repo: `tea repos create --login forgejo --name <name> --owner <owner> [--private]`
-  (one-time: `tea login add --name forgejo --url https://forgejo.teststuff.net --token
-  "${FORGEJO_TOKEN}"`)
-- Remote over SSH with the dedicated key:
-  `git remote add origin git@forgejo.teststuff.net:<owner>/<name>.git` and push with
-  `GIT_SSH_COMMAND="ssh -i ~/.claude/homelab-forgejo/id_ed25519 -o StrictHostKeyChecking=accept-new"`.
+1. **Declare it**: a new `<owner>/<name>` entry under `forgejo_repos` in the private list —
+   `/workspace/homelab-private/forgejo/repos.yaml` (Forgejo repo `teststuff/homelab-private`;
+   schema in that repo's README) — commit and push. The names are private: never copy them into
+   homelab or this repo.
+2. **Create it**: `cd /workspace/homelab && devbox run forgejo-tofu plan` — read the whole plan
+   (one repo to add) — then `devbox run forgejo-tofu apply`. The repo is created EMPTY, ready for
+   a push. A new org is not part of this recipe — see that README's `orgs.tf` row.
+3. **Push over SSH** (mono jail only — it holds the operator's Forgejo identity):
+   `git remote add origin git@forgejo.teststuff.net:<owner>/<name>.git`, then a plain
+   `git push -u origin <branch>`. The entrypoint's `~/.ssh/config` already supplies the key and
+   the pinned host key ([`tools/forgejo_known_hosts`](../../tools/forgejo_known_hosts)), and
+   commits to a Forgejo remote are GPG-signed — no `GIT_SSH_COMMAND`, no host-key option.
 
 Local setup + alias: same as Kind 2.
 
