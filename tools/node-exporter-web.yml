@@ -1,0 +1,14 @@
+# node-exporter's web config (docker-compose.yml service `node-exporter`): mutual TLS, and
+# nothing else. This file is the ONLY way the exporter is ever started — the compose service
+# hardcodes --web.config.file to it — so there is no plaintext mode to fall back to: without
+# the three PEM files next to it the exporter does not start, and without a certificate signed
+# by client-ca.crt a client never gets past the TLS handshake.
+#
+# Paths are relative to this file's directory in the container (/etc/node-exporter); the PEM
+# files come from the host's ~/Projects/.node-exporter/ (tools/jail-metrics.sh init | trust).
+tls_server_config:
+  cert_file: server.crt
+  key_file: server.key
+  client_auth_type: RequireAndVerifyClientCert
+  client_ca_file: client-ca.crt
+  min_version: TLS13

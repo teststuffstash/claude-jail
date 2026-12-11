@@ -157,6 +157,45 @@ services:
       retries: 3
       start_period: 20s
 
+  # HOST METRICS — node-exporter for the machine the jails run on (CPU / memory / disk pressure,
+  # clock speeds, temperatures), scraped by a Prometheus elsewhere on the LAN: is this host the
+  # bottleneck? Driven by tools/jail-metrics.sh, never started by a jail launch (`profiles:`
+  # keeps it out of every `docker compose run|up` that does not name it).
+  #   - MUTUAL TLS OR NOTHING. network_mode: host puts the port on every network this machine
+  #     joins, so the exporter must be closed by construction, not by a firewall rule someone
+  #     has to remember: the only web config it is ever started with (tools/node-exporter-web.yml)
+  #     requires a client certificate, and the three PEM files are bind mounts that must already
+  #     exist (create_host_path: false) — no certificates, no container.
+  #   - the upstream container recipe: host network + host PID namespace + the host's root
+  #     read-only at /host. It runs as the image's `nobody`, so /host shows it only what is
+  #     world-readable; the PEM files reach it as single-file mounts out of a 0700 directory.
+  #   - restart: unless-stopped — unlike the browser, metrics should survive a reboot.
+  #   - image pin: bump the tag by hand, releases at
+  #     https://github.com/prometheus/node_exporter/releases.
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.13.1
+    container_name: jail-node-exporter
+    profiles: [metrics]
+    command:
+      - --path.rootfs=/host
+      - --path.udev.data=/host/run/udev/data
+      - --web.listen-address=:${JAIL_METRICS_PORT:-9100}
+      - --web.config.file=/etc/node-exporter/web.yml
+    network_mode: host
+    pid: host
+    volumes:
+      - {type: bind, source: /, target: /host, read_only: true, bind: {propagation: rslave}}
+      - {type: bind, source: ./tools/node-exporter-web.yml, target: /etc/node-exporter/web.yml, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${JAIL_METRICS_DIR:-${HOME}/Projects/.node-exporter}/server.crt", target: /etc/node-exporter/server.crt, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${JAIL_METRICS_DIR:-${HOME}/Projects/.node-exporter}/server.key", target: /etc/node-exporter/server.key, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${JAIL_METRICS_DIR:-${HOME}/Projects/.node-exporter}/client-ca.crt", target: /etc/node-exporter/client-ca.crt, read_only: true, bind: {create_host_path: false}}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
 networks:
   # Shared with docker-compose.codex*.yml (external there too — one network for every jail
   # on the host). Created by setup-env.sh / tools/jail-browser.sh, never by a compose project,
