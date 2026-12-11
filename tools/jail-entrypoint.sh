@@ -49,8 +49,8 @@ if [ -z "${STACK_NAME:-}" ]; then
   # Forgejo git identity — MONO jail only, and only when homelab's wallet-files.sh has
   # materialized the key cache into this jail's ~/.claude (homelab CLAUDE.md §Secrets). That
   # key reaches every personal Forgejo repo, so stack jails never get it (their ~/.claude
-  # has no cache by design); a scoped jail needing Forgejo gets a per-scope bot user with a
-  # launch-minted token instead (homelab tofu/forgejo/README.md).
+  # has no cache by design). Scoped jails hold no Forgejo credential today; the plan (not
+  # built) is a per-scope bot user with a launch-minted token, declared in homelab tofu/forgejo.
   # Before this, each checkout carried its own hand-set core.sshCommand (or none) and no
   # jail had the GPG key imported, so pushes and signing broke per clone.
   #   ssh: one Host block, the cached key, the host key pinned in tools/forgejo_known_hosts.

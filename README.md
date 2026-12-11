@@ -285,11 +285,12 @@ entry for `forgejo.teststuff.net` (that key, host key pinned in
 commits and tags in any repository with a Forgejo remote via `includeIf hasconfig` in a
 container-local `GIT_CONFIG_GLOBAL` that includes the mounted `~/.gitconfig`. GitHub
 repositories stay unsigned. Stack jails and scoped seats get none of this: the key reaches every personal
-Forgejo repository. A scoped jail that needs Forgejo gets its own per-scope bot user with a
-token minted at launch, reaching only its declared repositories (homelab
-[`tofu/forgejo/README.md`](https://github.com/teststuffstash/homelab/blob/master/tofu/forgejo/README.md)).
-No jail gets a Forgejo API token from `.env`: repositories are created by that root, never
-through the API from a session.
+Forgejo repository. They hold no Forgejo credential today and cannot push there. The plan
+(not built yet) is a per-scope bot user with a token minted at launch, reaching only the
+scope's declared repositories; Forgejo users and repositories are declared in homelab's
+[`tofu/forgejo`](https://github.com/teststuffstash/homelab/blob/master/tofu/forgejo/README.md).
+No jail gets a standing Forgejo API token from `.env`: repositories are created by that
+root, never by hand through the API.
 
 Jails run bash (login shell and `SHELL`), the shell the Bash tool and Codex run commands
 through. Claude jails persist bash history (mono: `.claude-data.bash_history`; stack:
