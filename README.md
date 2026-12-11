@@ -34,7 +34,7 @@ from `~/Projects` at launch.
 | `oracle`, `sleep-jail`, `platform-jail`, `circles` | Claude Code with stack-scoped provisioning | Selected repositories and read-only extras |
 | `oracle-codex` | Native Codex with stack-scoped provisioning | Same Oracle repository/credential scope as `oracle` |
 | `homelab-codex` | Native Codex, ChatGPT subscription login | All Projects mounted; working directory `/workspace/homelab` |
-| `life-codex` | Native Codex, ChatGPT subscription login | Only `life/` mounted at `/workspace/life`; no Forgejo key, so no push |
+| `life-codex` | Native Codex, ChatGPT subscription login | Only `life/` mounted at `/workspace/life`; pushes to Forgejo as the bot `jail-life-codex` (launch-minted token) |
 | `tools/codex-jail.sh --project DIR` | Native Codex | Selected project only, unless `--mono` is supplied |
 
 The aliases and launchers are the source of truth for paths and ports. Provider
@@ -140,6 +140,12 @@ could leave behind for the host. The ideas come from the work variant (see `CLAU
   left in progress, repositories planted in the working tree. `.git/config` stays writable
   because sessions set upstreams and worktrees all day. If the launcher dies before the audit,
   the next launch of that stack reports it. The mono jail has no launcher and gets none of this.
+  What the audit does not close: it runs when the session ENDS. While the session runs, a key
+  it writes into a repo's `.git/config` is live for any host or mono-jail git command in that
+  same checkout. Do not run git in a stack's checkout from elsewhere while its jail is open.
+- **Scoped Codex project jails** (`tools/codex-jail.sh` without `--mono`) get the same three:
+  the lock (per `--name`, under `~/.local/state/claude-jail/codex-<name>/`), the read-only
+  `.git/hooks` and the audit.
 - **Tokens from a wallet.** In `.env.<stack>`, `<PREFIX>_PAT_CMD="<command>"` (or
   `<PREFIX>_HOMELAB_TOKEN_CMD`) runs the command on the host and uses its output as the token,
   so the value need not sit in the file. Set the value or the command, not both; a command that
@@ -284,10 +290,26 @@ entry for `forgejo.teststuff.net` (that key, host key pinned in
 [tools/forgejo_known_hosts](tools/forgejo_known_hosts)), imports the GPG key, and signs
 commits and tags in any repository with a Forgejo remote via `includeIf hasconfig` in a
 container-local `GIT_CONFIG_GLOBAL` that includes the mounted `~/.gitconfig`. GitHub
-repositories stay unsigned. Stack jails and scoped seats get none of this: the key reaches every personal
-Forgejo repository. They hold no Forgejo credential today and cannot push there. The plan
-(not built yet) is a per-scope bot user with a token minted at launch, reaching only the
-scope's declared repositories; Forgejo users and repositories are declared in homelab's
+repositories stay unsigned. Codex with `--mono` and the wallet cache gets the same
+`~/.ssh/config` entry (no signing). Stack jails and scoped seats get none of this: the key
+reaches every personal Forgejo repository.
+
+Forgejo git (scoped jails): a scope is a stack name (`tools/stack-jail.sh <stack>`) or a
+Codex project jail's `--name` (`life-codex`). When homelab declares a bot user `jail-<scope>`
+(`jail_access`, homelab ADR-174), the launcher asks homelab's
+`scripts/forgejo-jail-token.sh` on the host for a token at launch and revokes it when the
+launcher exits ([tools/forgejo-mint.sh](tools/forgejo-mint.sh)). A scope with no bot gets no
+credential and no message; a Forgejo or cluster outage is a warning and the jail launches
+without one. The token is one 0600 file under `$XDG_RUNTIME_DIR/claude-jail/` (else
+`~/.local/state/claude-jail/secrets/`), bind-mounted read-only at
+`/run/secrets/forgejo-token`: it is in no environment variable, no command line and no file
+under `~/Projects`. A launcher that died without its exit trap leaves that directory; the
+next launch of the scope revokes the token and removes it. In the container,
+[tools/forgejo-git.sh](tools/forgejo-git.sh) adds a credential helper for the Forgejo host
+only and rewrites its SSH URLs to HTTPS, in the container's own `~/.gitconfig`: a mounted
+checkout's `.git/config` is not touched and holds no token. Bot commits are unsigned. The
+host needs `timeout`, and `curl` and `jq` or homelab's devbox. Forgejo users and repositories
+are declared in homelab's
 [`tofu/forgejo`](https://github.com/teststuffstash/homelab/blob/master/tofu/forgejo/README.md).
 No jail gets a standing Forgejo API token from `.env`: repositories are created by that
 root, never by hand through the API.

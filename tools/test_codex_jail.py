@@ -15,7 +15,8 @@ class LauncherTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         (self.root / "tools").mkdir()
-        shutil.copy(Path(__file__).with_name("codex-jail.sh"), self.root / "tools")
+        for name in ("codex-jail.sh", "stack-lock.sh", "forgejo-mint.sh", "git_audit.py"):  # the launcher and what it sources
+            shutil.copy(Path(__file__).with_name(name), self.root / "tools")
         self.project = self.root / "project with spaces"
         self.project.mkdir()
         self.bin = self.root / "bin"
@@ -25,7 +26,10 @@ class LauncherTest(unittest.TestCase):
             '#!/usr/bin/env python3\nimport json,sys,os\nfrom pathlib import Path\nPath(os.environ["CAPTURE"]).write_text(json.dumps({k:v for k,v in os.environ.items() if k.startswith("JAIL_") or k == "CODEX_OTLP_BASE_ENDPOINT"}))\nprint(json.dumps(sys.argv[1:]))\n'
         )
         docker.chmod(0o755)
-        self.env = dict(os.environ, CAPTURE=str(self.root / "captured.json"), PATH=f"{self.bin}:{os.environ['PATH']}")
+        # HOME: a scoped launch keeps its lock and audit snapshot under ~/.local/state.
+        self.env = dict(os.environ, CAPTURE=str(self.root / "captured.json"), PATH=f"{self.bin}:{os.environ['PATH']}", HOME=str(self.root / "home"))
+        self.env.pop("XDG_STATE_HOME", None)
+        self.env.pop("XDG_RUNTIME_DIR", None)
 
     def run_jail(self, *args):
         return subprocess.run(

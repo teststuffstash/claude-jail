@@ -23,7 +23,8 @@ seat card by design.
   every other session shares the token via the `.credentials.json` single-file mount.
 - `tools/`: the entrypoint, the stack launcher/init pair, the upload server, the
   cross-jail handoff protocol (`tools/handoff.md`), and the jail card. The stack launcher's
-  host-side helpers: `stack-lock.sh` (one launch per stack), `secret-cmd.sh` (`<NAME>_CMD`
+  host-side helpers: `stack-lock.sh` (one launch per stack), `forgejo-mint.sh` (a scoped
+  jail's launch-minted Forgejo bot token; `forgejo-git.sh` routes it in the container), `secret-cmd.sh` (`<NAME>_CMD`
   tokens from a wallet), `git_audit.py` (what a session left in `.git` that the host would
   run), `pin-aliases.sh` (`jail-pin`: the host shell sources a reviewed copy of `.aliases`).
 - The image is `debian:trixie` with native Claude Code and Codex binaries and no Node runtime;
@@ -43,5 +44,8 @@ seat card by design.
   its declared repos; only mono jails (Claude, and Codex with `--mono`) hold the operator's
   Forgejo identity — the SSH and GPG keys, and through the wallet the account password. No
   jail carries a standing Forgejo API token in its environment; repos are created by
-  homelab's `tofu/forgejo`, which mints and revokes its own token per run. Scoped jails hold
-  no Forgejo credential today (per-scope bot tokens are planned, not built).
+  homelab's `tofu/forgejo`, which mints and revokes its own token per run. A scoped jail whose
+  scope has a bot user (`jail-<scope>`: the stack name, or a Codex project jail's `--name`) gets
+  that bot's token: its launcher mints it at launch, hands it over as one read-only file and
+  revokes it on exit (`tools/forgejo-mint.sh`, homelab ADR-174); a scope with no bot holds no
+  Forgejo credential. A scoped jail can never mint: the helper runs on the host.

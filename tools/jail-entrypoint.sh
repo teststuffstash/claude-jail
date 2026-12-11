@@ -49,8 +49,8 @@ if [ -z "${STACK_NAME:-}" ]; then
   # Forgejo git identity — MONO jail only, and only when homelab's wallet-files.sh has
   # materialized the key cache into this jail's ~/.claude (homelab CLAUDE.md §Secrets). That
   # key reaches every personal Forgejo repo, so stack jails never get it (their ~/.claude
-  # has no cache by design). Scoped jails hold no Forgejo credential today; the plan (not
-  # built) is a per-scope bot user with a launch-minted token, declared in homelab tofu/forgejo.
+  # has no cache by design). A scoped jail is a per-scope bot user instead, declared in homelab
+  # tofu/forgejo, with a token its launcher mints at launch (tools/forgejo-mint.sh, ADR-174).
   # Before this, each checkout carried its own hand-set core.sshCommand (or none) and no
   # jail had the GPG key imported, so pushes and signing broke per clone.
   #   ssh: one Host block, the cached key, the host key pinned in tools/forgejo_known_hosts.
@@ -71,8 +71,21 @@ Host forgejo.teststuff.net
 EOF
     )
   fi
-  if [ -f "$FJ/gpg-private.asc" ] && gpg --batch --quiet --import "$FJ/gpg-private.asc" 2>/dev/null; then
-    FJ_KEY=$(gpg --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1 == "sec" { print $5; exit }')
+  # Signing is switched on only with a secret key in hand: an import that "succeeds" without
+  # one (a public-only export) used to leave gpgsign=true with an empty signingkey, so every
+  # commit failed. gpg's own message is shown; it names the fault and holds no key material.
+  FJ_KEY=""
+  if [ -f "$FJ/gpg-private.asc" ]; then
+    if FJ_GPG_ERR=$(gpg --batch --quiet --import "$FJ/gpg-private.asc" 2>&1); then
+      FJ_KEY=$(gpg --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1 == "sec" { print $5; exit }') || FJ_KEY=""
+      [ -n "$FJ_KEY" ] || echo "jail-entrypoint: Forgejo GPG import yielded NO secret key — Forgejo commits will be UNSIGNED" >&2
+    else
+      echo "jail-entrypoint: Forgejo GPG key import failed — Forgejo commits will be UNSIGNED. gpg said:" >&2
+      printf '%s\n' "$FJ_GPG_ERR" | sed 's/^/    /' >&2
+    fi
+    unset FJ_GPG_ERR
+  fi
+  if [ -n "$FJ_KEY" ]; then
     printf '[user]\n\tsigningkey = %s\n[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n' "$FJ_KEY" \
       > /home/node/.gitconfig-forgejo-signing
     { printf '[include]\n\tpath = /home/node/.gitconfig\n'
@@ -81,8 +94,6 @@ EOF
       done
     } > /home/node/.gitconfig-jail
     export GIT_CONFIG_GLOBAL=/home/node/.gitconfig-jail
-  elif [ -f "$FJ/gpg-private.asc" ]; then
-    echo "jail-entrypoint: Forgejo GPG key import failed — Forgejo commits will be UNSIGNED" >&2
   fi
 fi
 
