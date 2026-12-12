@@ -10,6 +10,10 @@
 # run (config keys, nested repos, a rebase in progress). A token in .env.<stack> may be a
 # <NAME>_CMD line that reads it from a wallet (tools/secret-cmd.sh).
 #
+# Forgejo (homelab ADR-174): the scope is the STACK NAME. When homelab declares a bot user
+# `jail-<stack>`, the launcher mints its token at launch, hands it over as one read-only file
+# and revokes it on exit (tools/forgejo-mint.sh). A stack with no bot gets no Forgejo credential.
+#
 # Per-stack jails supersede launching everything through the mono claude-jail.
 # Middle-ground permission model (decided 2026-07-12):
 #   - git: a per-stack fine-grained PAT with the OWNER's identity (resource owner
@@ -130,6 +134,8 @@ TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # beside this script
 . "$TOOLS_DIR/stack-lock.sh"
 # shellcheck source=tools/secret-cmd.sh
 . "$TOOLS_DIR/secret-cmd.sh"
+# shellcheck source=tools/forgejo-mint.sh
+. "$TOOLS_DIR/forgejo-mint.sh"
 
 # Launcher state lives OUTSIDE ~/Projects: the mono jail mounts all of that read-write, and
 # neither the lock nor the git audit's snapshot may be something a session can rewrite.
@@ -140,13 +146,21 @@ mkdir -p "$RUN_DIR"; chmod 700 "$RUN_DIR"
 # exits; a lock whose holder is gone — a reboot, a closed terminal — is taken over with a
 # warning. --second is a deliberate second session: no lock.
 LOCK="$RUN_DIR/lock-$RUNTIME"
+# Every exit path: revoke the Forgejo token this launch minted (a no-op before the mint and for
+# a stack with no bot), then release the lock. Signals are ignored while it runs.
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+cleanup() {
+  trap '' INT TERM HUP
+  forgejo_revoke || true
+  [[ $SECOND == 1 ]] || lock_release "$LOCK"
+}
 if [[ $SECOND == 0 ]]; then
   if ! _holder=$(lock_take "$LOCK"); then
     echo "FATAL: $STACK ($RUNTIME) is already being launched or running (pid ${_holder%% *}, lock $LOCK). One at a time — or: $STACK --second" >&2
     exit 2
   fi
-  trap 'lock_release "$LOCK"' EXIT
 fi
+trap cleanup EXIT
 
 # Pre-create bind-mount targets so docker doesn't create them root-owned.
 # .claude.json must be VALID JSON — an empty file reads as "corrupted: Unexpected
@@ -385,7 +399,22 @@ if [ ${#AUDIT_DIRS[@]} -gt 0 ]; then
   python3 "$TOOLS_DIR/git_audit.py" snapshot "$AUDIT_SNAP" "${AUDIT_DIRS[@]}" \
     || echo "⚠ git audit: no snapshot taken — this session will end without an audit" >&2
 fi
-# Not exec'd: the launcher outlives the session to run the audit and release the lock.
+# Forgejo: mint this stack's bot token, as late as possible. One read-only file in the container
+# (tools/forgejo-mint.sh says why a file and not an environment variable); the scope name, which
+# is no secret, travels as JAIL_FORGEJO_SCOPE. Never fatal. Not for --login: nothing pushes there.
+export JAIL_FORGEJO_SCOPE=""
+# Not for a stack that mounts the homelab checkout read-write either (platform): its session
+# could rewrite the helper this launcher runs at exit, and holds the kubeconfig the helper mints
+# with, so a per-scope token would bound nothing there.
+if [[ $LOGIN == 0 && " $MOUNTS " != *" homelab "* ]]; then
+  _fj_label="$RUNTIME"; [[ $SECOND == 0 ]] || _fj_label=second
+  forgejo_mint "$STACK" "$_fj_label" "$HOMELAB"
+  if [ -n "$FORGEJO_TOKEN_FILE" ]; then
+    JAIL_FORGEJO_SCOPE="$FORGEJO_SCOPE"
+    VOLS+=(-v "$FORGEJO_TOKEN_FILE:/run/secrets/forgejo-token:ro")
+  fi
+fi
+# Not exec'd: the launcher outlives the session to run the audit, revoke and release the lock.
 run_session() { # <command…> → exits with the session's status
   local rc=0
   "$@" || rc=$?
@@ -403,7 +432,7 @@ if [[ $RUNTIME == codex ]]; then
   run_session docker compose --env-file /dev/null -p codex-jail -f "$PROJECTS/docker-compose.codex-stack.yml" run --rm \
     -p "127.0.0.1:$((UPLOAD_PORT + 20)):8000" "${VOLS[@]}" \
     -e UPLOAD_DIR -e STACK_MAIN_DIR -e STACK_NAME -e STACK_PAT -e STACK_HOMELAB_TOKEN -e STACK_REPOS \
-    -e STACK_KUBE_TOKEN -e STACK_KUBE_SERVER -e STACK_KUBE_CA -e STACK_KUBE_NS \
+    -e STACK_KUBE_TOKEN -e STACK_KUBE_SERVER -e STACK_KUBE_CA -e STACK_KUBE_NS -e JAIL_FORGEJO_SCOPE \
     codex-stack "${COMMAND[@]}"
 fi
 
@@ -414,6 +443,6 @@ PORTS=(-p "127.0.0.1:$UPLOAD_PORT:8000")   # loopback only: the upload server ha
 run_session docker compose -f "$PROJECTS/docker-compose.yml" run --rm \
   "${PORTS[@]}" "${VOLS[@]}" \
   -e UPLOAD_DIR -e JAIL_NAME -e STACK_JAIL_SECOND -e STACK_NAME -e STACK_PAT -e STACK_HOMELAB_TOKEN -e STACK_REPOS \
-  -e STACK_KUBE_TOKEN -e STACK_KUBE_SERVER -e STACK_KUBE_CA -e STACK_KUBE_NS \
+  -e STACK_KUBE_TOKEN -e STACK_KUBE_SERVER -e STACK_KUBE_CA -e STACK_KUBE_NS -e JAIL_FORGEJO_SCOPE \
   stack \
   bash -c "source /workspace/tools/stack-jail-init.sh && cd $MAIN_DIR && exec claude --dangerously-skip-permissions"

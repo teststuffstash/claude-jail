@@ -15,7 +15,12 @@ or changed since the snapshot:
     `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, aliases, filter and diff drivers and
     `ext::` remote URLs live). Config stays writable in the jail on purpose: `push -u`, tracking
     branches and `gh pr checkout` write it all day
-  - a hook added or changed (the launcher also mounts `.git/hooks` read-only; this is the net)
+    — and a branch's `remote`/`pushremote` that is not the name of a configured remote (a URL
+    there is where the next plain `git push` goes)
+  - a hook added or changed (the launcher also mounts `.git/hooks` read-only; this is the net),
+    in `.git/hooks` and in the directory `core.hooksPath` names
+  - a file `.git/config` includes (`include.path`, `includeIf`), added or changed
+  - the same config and hook checks for every submodule gitdir under `.git/modules`
   - a rebase or sequencer left in progress (its todo runs `exec` lines at `--continue`)
   - a `commondir` or `config.worktree`, in the gitdir or in a linked worktree's
   - a repository planted inside the working tree (IDEs auto-detect those and run git in them
@@ -43,6 +48,9 @@ from pathlib import Path
 STATE_NAMES = ("rebase-merge", "rebase-apply", "sequencer", "config.worktree", "commondir")
 # A branch's upstream: what `push -u`, `switch -c x origin/y` and `gh pr checkout` write.
 BENIGN = re.compile(r"^branch\..*\.(remote|merge|pushremote|gh-merge-base|vscode-merge-base|github-pr-owner-number)$")
+BRANCH_REMOTE = re.compile(r"^branch\..*\.(remote|pushremote)$")
+INCLUDE = re.compile(r"^(include|includeif\..*)\.path$")
+MAX_FILES = 500  # per directory hashed; a session cannot make the audit walk forever
 
 
 def sha(path: Path) -> str:
@@ -102,6 +110,47 @@ def nested_repos(root: Path) -> list[str]:
     return sorted(found)
 
 
+def hooks_state(hooks: Path) -> dict[str, str]:
+    if not hooks.is_dir():
+        return {}
+    return {p.name: sha(p) for p in sorted(hooks.iterdir())[:MAX_FILES] if not p.name.endswith(".sample")}
+
+
+def config_files(repo: Path, gitdir: Path, conf: dict[str, list[str]] | str) -> dict[str, str]:
+    """Files outside .git/hooks that this config makes git read or run: label → checksum."""
+    files: dict[str, str] = {}
+    if isinstance(conf, str):
+        return files
+    for key, values in conf.items():
+        if INCLUDE.match(key):  # relative to the config file's directory
+            for value in values:
+                target = gitdir / Path(value).expanduser()
+                files[f"included config {value}"] = sha(target) if target.is_file() else "absent"
+    for value in conf.get("core.hookspath", []):  # relative to the top of the working tree
+        target = repo / Path(value).expanduser()
+        if target.is_dir():
+            for p in sorted(target.iterdir())[:MAX_FILES]:
+                if p.is_file() or p.is_symlink():
+                    files[f"hook {value}/{p.name}"] = sha(p)
+    return files
+
+
+def module_gitdirs(gitdir: Path) -> dict[str, dict]:
+    """Submodule gitdirs under .git/modules (nested ones too): relative path → config and hooks."""
+    found: dict[str, dict] = {}
+    root = gitdir / "modules"
+    if not root.is_dir():
+        return found
+    for cur, dirs, files in os.walk(root):
+        here = Path(cur)
+        if "HEAD" in files and "config" in files:
+            found[str(here.relative_to(gitdir))] = {"config": read_config(here / "config"), "hooks": hooks_state(here / "hooks")}
+            dirs[:] = [d for d in dirs if d == "modules"]  # only a nested submodule lies deeper
+            if len(found) >= MAX_FILES:
+                break
+    return found
+
+
 def snapshot_repo(repo: Path) -> dict:
     g = repo / ".git"
     if g.is_symlink():
@@ -117,14 +166,32 @@ def snapshot_repo(repo: Path) -> dict:
         return snap
     snap["inode"] = g.stat().st_ino
     snap["config"] = read_config(g / "config")
-    hooks = g / "hooks"
-    snap["hooks"] = {p.name: sha(p) for p in sorted(hooks.iterdir()) if not p.name.endswith(".sample")} if hooks.is_dir() else {}
+    snap["hooks"] = hooks_state(g / "hooks")
+    snap["files"] = config_files(repo, g, snap["config"])
+    snap["modules"] = module_gitdirs(g)
     snap["state"] = {"": gitdir_state(g)}
     worktrees = g / "worktrees"
     if worktrees.is_dir():
         for wt in sorted(worktrees.iterdir()):
             snap["state"][f"worktrees/{wt.name}"] = gitdir_state(wt)
     return snap
+
+
+def compare_config(where: str, oc: dict | str, nc: dict | str) -> list[str]:
+    q = repr
+    if isinstance(oc, str) or isinstance(nc, str):
+        return [f"{where} changed and git cannot parse it — read it before running git there"] if oc != nc else []
+    hits = []
+    for key in sorted(nc):
+        if nc[key] == oc.get(key):
+            continue
+        if BRANCH_REMOTE.match(key):  # an upstream, when it names a remote; a URL or path is a redirect
+            if all(v == "." or f"remote.{v}.url" in nc for v in nc[key]):
+                continue
+        elif BENIGN.match(key):
+            continue
+        hits.append(f"{where}: {q(key)} = {q(nc[key][-1])}")
+    return hits
 
 
 def compare_repo(name: str, old: dict, new: dict) -> list[str]:
@@ -138,17 +205,25 @@ def compare_repo(name: str, old: dict, new: dict) -> list[str]:
         hits.append(f"new nested repository: {q(name + '/' + path)}")
     if new["kind"] != "dir" or old["kind"] != "dir":
         return hits
-    oc, nc = old["config"], new["config"]
-    if isinstance(oc, str) or isinstance(nc, str):
-        if oc != nc:
-            hits.append(f"{name}/.git/config changed and git cannot parse it — read it before running git there")
-    else:
-        for key in sorted(nc):
-            if nc[key] != oc.get(key) and not BENIGN.match(key):
-                hits.append(f"{name}/.git/config: {q(key)} = {q(nc[key][-1])}")
+    hits += compare_config(f"{name}/.git/config", old["config"], new["config"])
     for hook, digest in sorted(new["hooks"].items()):
         if old["hooks"].get(hook) != digest:
             hits.append(f"hook added or changed: {q(name + '/.git/hooks/' + hook)}")
+    # .get: a snapshot written before these checks existed has neither key
+    for label, digest in sorted(new.get("files", {}).items()):
+        if "files" in old and old["files"].get(label) != digest:
+            hits.append(f"{name}: {q(label)} added or changed (git reads or runs it)")
+    for module, state in sorted(new.get("modules", {}).items()):
+        if "modules" not in old:
+            break
+        if module not in old["modules"]:
+            hits.append(f"new submodule gitdir: {q(name + '/.git/' + module)} — its config and hooks are the session's")
+            continue
+        before = old["modules"][module]
+        hits += compare_config(f"{name}/.git/{module}/config", before["config"], state["config"])
+        for hook, digest in sorted(state["hooks"].items()):
+            if before["hooks"].get(hook) != digest:
+                hits.append(f"hook added or changed: {q(name + '/.git/' + module + '/hooks/' + hook)}")
     for where, state in sorted(new["state"].items()):
         before = old["state"].get(where, {})
         gitdir = f"{name}/.git/{where}".rstrip("/")

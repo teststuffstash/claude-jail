@@ -59,6 +59,15 @@ def bootstrap(project, codex_home, seat=False):
 - Upload inbox: `{os.environ.get("UPLOAD_DIR", str(project / "uploads"))}`.
 """
         ]
+        scope = os.environ.get("JAIL_FORGEJO_SCOPE", "")
+        if scope and not os.environ.get("STACK_NAME"):
+            # A scoped project jail (tools/forgejo-git.sh set both); a stack's card has its own line.
+            repos = os.environ.get("JAIL_FORGEJO_REPOS") or "the repos homelab declares for this scope"
+            parts[0] += (
+                f"- Forgejo: this session is the bot user `jail-{scope}` on `forgejo.teststuff.net`, over HTTPS with a token"
+                " minted for this launch and revoked when it ends (SSH remotes of that host are rewritten to HTTPS in this"
+                f" container only; do not edit a remote URL). It can push to: {repos} — nothing else. Its commits are unsigned.\n"
+            )
         if os.environ.get("STACK_NAME"):
             # The rendered prefix contains presence/scope only, never token values.
             parts.append(STACK_CARD.read_text().split("\n---\n", 1)[0].rstrip() + "\n\n---\n")

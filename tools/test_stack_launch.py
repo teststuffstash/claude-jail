@@ -90,6 +90,51 @@ class GitAuditTest(unittest.TestCase):
         self.assertIn("in-progress rebase-merge", hits)
         self.assertIn("commondir", hits)
 
+    def test_a_branch_remote_that_is_no_configured_remote_is_reported(self):
+        git(self.repo, "config", "branch.main.pushremote", "https://example.invalid/elsewhere.git")
+        git(self.repo, "config", "branch.side.remote", ".")
+        (line,) = self.audit("compare")
+        self.assertIn("branch.main.pushremote", line)
+
+    def test_included_config_a_hookspath_directory_and_a_submodule_gitdir_are_covered(self):
+        included = self.repo / ".git" / "extra.inc"
+        included.write_text("[user]\n\tname = t\n")
+        git(self.repo, "config", "include.path", "extra.inc")
+        (self.repo / "githooks").mkdir()
+        git(self.repo, "config", "core.hooksPath", "githooks")
+        module = self.repo / ".git" / "modules" / "lib"
+        module.mkdir(parents=True)
+        git(module, "init", "-q", "--bare")
+        self.audit("snapshot")
+        self.assertEqual(self.audit("compare"), [])
+        self.audit("snapshot")
+        included.write_text("[core]\n\tfsmonitor = /tmp/x.sh\n")
+        (self.repo / "githooks" / "pre-push").write_text("#!/bin/sh\n")
+        git(module, "config", "core.fsmonitor", "/tmp/y.sh")
+        (module / "hooks").mkdir(exist_ok=True)
+        (module / "hooks" / "post-checkout").write_text("#!/bin/sh\n")
+        other = self.repo / ".git" / "modules" / "new"
+        other.mkdir()
+        git(other, "init", "-q", "--bare")
+        hits = "\n".join(self.audit("compare"))
+        for expected in (
+            "included config extra.inc",
+            "hook githooks/pre-push",
+            "repo/.git/modules/lib/config: 'core.fsmonitor'",
+            "repo/.git/modules/lib/hooks/post-checkout",
+            "new submodule gitdir: 'repo/.git/modules/new'",
+        ):
+            self.assertIn(expected, hits)
+
+    def test_a_snapshot_from_before_these_checks_still_compares(self):
+        import json
+
+        old = json.loads(self.snap.read_text())
+        for snap in old.values():
+            del snap["files"], snap["modules"]
+        self.snap.write_text(json.dumps(old))
+        self.assertEqual(self.audit("compare"), [])
+
     def test_a_replaced_gitdir_is_reported(self):
         (self.repo / ".git").rename(self.repo / ".git-old")
         git(self.repo, "init", "-q")

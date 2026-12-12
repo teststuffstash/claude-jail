@@ -9,6 +9,27 @@ if [ -n "${STACK_NAME:-}" ]; then
   . /workspace/tools/stack-jail-init.sh
   cd "${STACK_MAIN_DIR:?Stack working directory missing}"
 fi
+if [ -z "${STACK_NAME:-}" ] && [ -n "${JAIL_FORGEJO_SCOPE:-}" ] && [ -f /opt/jail/forgejo-git.sh ]; then
+  # Scoped project jail whose launcher minted a Forgejo bot token: HTTPS routing for the
+  # Forgejo host only, in the container's own git config (tools/forgejo-git.sh).
+  # shellcheck source=tools/forgejo-git.sh
+  . /opt/jail/forgejo-git.sh
+fi
+# Forgejo over SSH — a MONO jail whose wallet cache holds the operator's key (--homelab-wallet
+# and homelab's wallet-files.sh); the same Host block tools/jail-entrypoint.sh writes, so the
+# host key pinned in tools/forgejo_known_hosts applies here too. A scoped jail has no such key.
+FJ="$HOME/.claude/homelab-forgejo"
+if [ -z "${STACK_NAME:-}" ] && [ -f "$FJ/id_ed25519" ]; then
+  mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+  cat > "$HOME/.ssh/config" <<EOF
+Host forgejo.teststuff.net
+  User git
+  IdentityFile $FJ/id_ed25519
+  IdentitiesOnly yes
+  UserKnownHostsFile /workspace/tools/forgejo_known_hosts
+  StrictHostKeyChecking yes
+EOF
+fi
 mkdir -p "$CODEX_HOME"
 # Never overwrite user config or copy desktop auth. Directory mounting permits
 # Codex to atomically replace its own auth/session files.
@@ -50,7 +71,8 @@ if [ -z "${STACK_NAME:-}" ] && [ -n "${GH_TOKEN:-}" ]; then
   printf 'https://x-access-token:%s@github.com\n' "$GH_TOKEN" > "$HOME/.git-credentials"
   # Append instead of overwriting any injected git configuration.
   count=${GIT_CONFIG_COUNT:-0}
-  export "GIT_CONFIG_KEY_${count}=credential.helper"
+  # For github.com only: a generic helper would also be handed any other host's credential.
+  export "GIT_CONFIG_KEY_${count}=credential.https://github.com.helper"
   export "GIT_CONFIG_VALUE_${count}=store --file $HOME/.git-credentials"
   export GIT_CONFIG_COUNT=$((count + 1))
 fi
