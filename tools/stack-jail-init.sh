@@ -6,6 +6,7 @@
 #   STACK_REPOS          space-separated repos the PAT covers (credential routing)
 #   STACK_HOMELAB_TOKEN  optional branch+PR-only token for homelab pushes
 #   STACK_KUBE_*         short-lived SA token + server + CA + ns (the airlock derivative)
+#   JAIL_FORGEJO_SCOPE   set when the launcher minted a Forgejo bot token (tools/forgejo-git.sh)
 # Everything here is per-session container state (credential store, kubeconfig,
 # homelab clone, session card) — the container is ephemeral, nothing persists but ~/.claude.
 # Sourced, not executed: exports GH_TOKEN into the claude process. Always returns 0.
@@ -48,6 +49,17 @@ if [ -n "${STACK_HOMELAB_TOKEN:-}" ]; then
   _sj_cred "$STACK_HOMELAB_TOKEN" teststuffstash/homelab
   # gh against homelab needs this token explicitly (GH_TOKEN is the stack PAT):
   #   GH_TOKEN=$(git credential fill <<< $'protocol=https\nhost=github.com\npath=teststuffstash/homelab' | sed -n 's/^password=//p') gh pr create -R teststuffstash/homelab ...
+fi
+
+# ── Forgejo: the scope's bot user over HTTPS, when the launcher minted a token ──
+# tools/forgejo-git.sh (homelab ADR-174): a credential helper for the Forgejo host only, reading
+# the read-only token file; nothing is written into a mounted checkout. Sets JAIL_FORGEJO_SCOPE
+# (empty = no Forgejo credential) and JAIL_FORGEJO_REPOS for the card below.
+if [ -f /workspace/tools/forgejo-git.sh ]; then
+  # shellcheck source=tools/forgejo-git.sh
+  . /workspace/tools/forgejo-git.sh
+else
+  JAIL_FORGEJO_SCOPE=""
 fi
 
 # ── homelab context: shallow clone, never a host mount ─────────────────────────
@@ -115,6 +127,11 @@ EOF
 else
   _sj_kube="no kube token was injected this session — kubectl is unavailable."
 fi
+if [ -n "${JAIL_FORGEJO_SCOPE:-}" ]; then
+  _sj_fj="this session is the bot user \`jail-${JAIL_FORGEJO_SCOPE}\` on \`forgejo.teststuff.net\`, over HTTPS with a token minted for this launch and revoked when it ends (SSH remotes of that host are rewritten to HTTPS in this container only; do not edit a remote URL). It can push to: ${JAIL_FORGEJO_REPOS:-the repos homelab declares for this scope (\`jail_access\`)} — nothing else on Forgejo. Its commits are unsigned."
+else
+  _sj_fj="no Forgejo credential this session — nothing on \`forgejo.teststuff.net\` can be fetched or pushed from here."
+fi
 if [ -n "${STACK_JAIL_SECOND:-}" ]; then
   _sj_second=$(cat <<'EOF'
 > **SECONDARY session (`<stack> --second`) — you are NOT the primary seat.** Another jail of this stack is running on the SAME host checkouts under `/workspace/<repo>`. Follow homelab's second-jail skill, `/workspace/homelab/.claude/skills/second-jail/SKILL.md`, with the stack repos in place of `/workspace/homelab`: work only in a clone under your scratchpad, PR lane only, write no shared record (trackers, memory, handoff), remove the clone when done.
@@ -133,6 +150,7 @@ ${_sj_second:-}
 - **git/gh**: the stack's fine-grained PAT (owner identity) covers ONLY: ${STACK_REPOS:-<none>}. Direct push to master works there (the owner bypasses rulesets). \`gh\` is authenticated via \`GH_TOKEN\`. Known limit: fine-grained PATs have no Checks permission — \`gh pr checks\` 403s; use \`gh run watch\` + the PR's \`mergeStateStatus\` instead.
 - **git hooks**: each stack repo's \`.git/hooks\` is read-only here (a hook written in the jail would run on the host). Installing one (\`pre-commit install\`) is the human's, on the host. When the session ends the launcher reports what changed in \`.git/config\` beyond branch upstreams, so leave config alone unless the task needs it.
 - **homelab**: shallow clone at \`/workspace/homelab\`, never the host checkout (it holds gitignored secrets). Its facts-only \`CLAUDE.md\` is your homelab context — this jail gets no homelab seat card by design. ${_sj_hl}
+- **Forgejo**: ${_sj_fj}
 - **kubectl**: ${_sj_kube}
 - **uploads**: files dropped via the upload UI land in \`${UPLOAD_DIR:-/workspace/uploads}\` (a gitignored inbox) — move them out to commit them.
 - **handoff**: \`/workspace/.handoff\` is this stack's cross-jail channel (protocol: \`tools/handoff.md\`); only this stack's subtree is mounted, other stacks' traffic is invisible here.
@@ -150,7 +168,7 @@ EOF
     echo "(tools/jail-card.md was missing at composition time — container ground rules absent)"
   fi
 } > /workspace/CLAUDE.local.md
-unset _sj_hl _sj_kube _sj_second
+unset _sj_hl _sj_kube _sj_second _sj_fj
 
 unset STACK_PAT STACK_HOMELAB_TOKEN STACK_KUBE_TOKEN STACK_KUBE_SERVER STACK_KUBE_CA
 unset -f _sj_warn _sj_cred 2>/dev/null

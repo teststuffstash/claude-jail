@@ -9,13 +9,16 @@ Usage: codex-jail.sh [--project DIR] [--name NAME] [--port PORT] [--mono]
 Default: interactive Codex. --login uses ChatGPT device authentication.
 --mono mounts the entire jail repository (Projects) at /workspace.
 State: .codex-jail/NAME; one project per NAME prevents resume ambiguity.
+Without --mono the jail is SCOPED: one launch per NAME, the project's .git/hooks read-only,
+a git audit when the session ends, and (when homelab declares a bot user jail-NAME) a
+Forgejo token minted for the launch and revoked on exit.
 Examples:
   tools/codex-jail.sh --project ../my-repo --name my-repo --build
   tools/codex-jail.sh --project ../my-repo --name my-repo --login
   tools/codex-jail.sh --project ../my-repo --name my-repo -- codex resume --last
 EOF
 }
-project="$PWD" name=main port=8021 env_file='' mode=run mono=0 wallet=0
+project="$PWD" name=main port=8021 env_file='' mode=run mono=0 wallet=0 login=0
 command=(codex)
 while (($#)); do
   case "$1" in
@@ -29,7 +32,7 @@ while (($#)); do
     --build) mode=build; shift;;
     --mono) mono=1; shift;;
     --homelab-wallet) wallet=1; shift;;
-    --login) command=(codex login --device-auth); shift;;
+    --login) command=(codex login --device-auth); login=1; shift;;
     --shell) command=(bash); shift;;
     --) shift; (($#)) || { usage >&2; exit 2; }; command=("$@"); break;;
     -h|--help) usage; exit 0;;
@@ -113,4 +116,90 @@ if [[ -x $ROOT/tools/jail-browser.sh ]]; then
     echo '⚠ browser sidecar did not come up; this session has no browser tool' >&2
   fi
 fi
-exec "${compose[@]}" "${opts[@]}" codex "${command[@]}"
+if [[ $mono == 1 ]]; then
+  exec "${compose[@]}" "${opts[@]}" codex "${command[@]}"
+fi
+
+# ── Scoped project jail: the same safeguards tools/stack-jail.sh gives a stack ────────────────
+# The project is the host's own checkout, mounted read-write, and a later mono session (or host
+# git, or an IDE) runs whatever this session leaves in its .git. So: one launch per name, the
+# hooks directory read-only, and tools/git_audit.py reporting at the end what changed in .git.
+# The launcher is not exec'd any more: it outlives the session to audit, revoke and unlock.
+# shellcheck source=tools/stack-lock.sh
+. "$ROOT/tools/stack-lock.sh"
+# shellcheck source=tools/forgejo-mint.sh
+. "$ROOT/tools/forgejo-mint.sh"
+# Launcher state lives OUTSIDE the jail repository: a mono jail mounts all of that read-write.
+RUN_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/claude-jail/codex-$name"
+mkdir -p "$RUN_DIR"; chmod 700 "$RUN_DIR"
+LOCK="$RUN_DIR/lock"
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+cleanup() {
+  trap '' INT TERM HUP
+  forgejo_revoke || true
+  lock_release "$LOCK"
+}
+if ! holder=$(lock_take "$LOCK"); then
+  echo "FATAL: Codex jail '$name' is already being launched or running (pid ${holder%% *}, lock $LOCK)" >&2
+  exit 2
+fi
+trap cleanup EXIT
+
+# The name picks the Forgejo bot, so it must stay bound to one project. The binding in
+# .codex-jail/NAME above is inside the jail's own mount; this copy is not.
+if [[ -f $RUN_DIR/project-path && $(<"$RUN_DIR/project-path") != "$JAIL_PROJECT" ]]; then
+  echo 'This jail name belongs to another project; choose a different --name.' >&2
+  exit 2
+fi
+printf '%s\n' "$JAIL_PROJECT" > "$RUN_DIR/project-path"
+
+# Audited whatever .git is now: a session can `git init` a project that had none.
+AUDIT_DIRS=("$JAIL_PROJECT")
+git_dir="$JAIL_PROJECT/.git"
+if [[ -d $git_dir && ! -L $git_dir ]]; then
+  if [[ -L $git_dir/hooks ]]; then
+    echo "FATAL: $git_dir/hooks is a symlink — a mount there would be written through on the host. Inspect it before launching." >&2
+    exit 2
+  fi
+  mkdir -p "$git_dir/hooks"                            # docker would create a missing source root-owned
+  opts+=(-v "$git_dir/hooks:$JAIL_WORKDIR/.git/hooks:ro")
+fi
+AUDIT_SNAP="$RUN_DIR/git-audit.json"
+git_audit() { # <when> — as in tools/stack-jail.sh
+  local hits
+  [[ -f $AUDIT_SNAP ]] || return 0
+  if ! hits=$(python3 "$ROOT/tools/git_audit.py" compare "$AUDIT_SNAP" ${AUDIT_DIRS[@]+"${AUDIT_DIRS[@]}"}); then
+    echo "⚠ git audit ($1) DID NOT RUN — what the session left in .git was not checked" >&2; return 0
+  fi
+  if [[ -n $hits ]]; then
+    echo "⚠ git audit ($1) — inspect these BEFORE running git or opening the repo in an IDE on the host:" >&2
+    printf '%s\n' "$hits" | sed 's/^/    /' >&2
+  fi
+  rm -f "$AUDIT_SNAP"
+}
+if [[ ${#AUDIT_DIRS[@]} -gt 0 ]]; then
+  git_audit "a previous session that ended without one"
+  python3 "$ROOT/tools/git_audit.py" snapshot "$AUDIT_SNAP" "${AUDIT_DIRS[@]}" \
+    || echo "⚠ git audit: no snapshot taken — this session will end without an audit" >&2
+fi
+
+# Forgejo (homelab ADR-174): the scope is the jail NAME (`life-codex` → bot `jail-life-codex`).
+# One read-only file in the container, never an environment variable (tools/forgejo-mint.sh);
+# the scope name, which is no secret, travels as JAIL_FORGEJO_SCOPE. Never fatal; a name that
+# cannot be a scope, or one with no bot, gets no credential. Not for --login.
+# Not when the project is, holds or lies in the homelab checkout: that session could rewrite the
+# helper this launcher runs at exit.
+fj_ok=1
+case "$ROOT/homelab/" in "$JAIL_PROJECT"/*) fj_ok=0;; esac
+case "$JAIL_PROJECT/" in "$ROOT/homelab"/*) fj_ok=0;; esac
+if [[ $login == 0 && $fj_ok == 1 ]]; then
+  forgejo_mint "$name" codex "$ROOT/homelab"
+  if [[ -n $FORGEJO_TOKEN_FILE ]]; then
+    opts+=(-v "$FORGEJO_TOKEN_FILE:/run/secrets/forgejo-token:ro" -e "JAIL_FORGEJO_SCOPE=$FORGEJO_SCOPE")
+  fi
+fi
+
+rc=0
+"${compose[@]}" "${opts[@]}" codex "${command[@]}" || rc=$?
+git_audit "after session" || true
+exit "$rc"
