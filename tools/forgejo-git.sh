@@ -17,6 +17,7 @@
 #   - url.insteadOf for the two SSH spellings of that host, so a checkout whose remote is the
 #     operator's SSH URL works unchanged, and its .git/config is not touched.
 # git matches a credential section by scheme and host, so the helper answers for no other host.
+# The helper is also exported as GIT_CONFIG_* (see below), so it outranks a checkout's config.
 # Always succeeds; a fault here costs the session its Forgejo access and nothing else.
 
 _fjg_host=forgejo.teststuff.net
@@ -46,6 +47,15 @@ if [ -n "$JAIL_FORGEJO_SCOPE" ]; then
     git config --global --replace-all "$_fjg_cred.username" "jail-$JAIL_FORGEJO_SCOPE" &&
     git config --global --replace-all "url.https://$_fjg_host/.insteadOf" "ssh://git@$_fjg_host/" &&
     git config --global --add "url.https://$_fjg_host/.insteadOf" "git@$_fjg_host:"; then
+    # The same reset and helper once more through the environment, which git reads AFTER a
+    # checkout's own .git/config: a helper planted there (by another scope, in a checkout
+    # mounted here) is dropped from the list before it could be handed the token. The values
+    # hold the file's path, never the token. Appended: an injected GIT_CONFIG_* set is kept.
+    _fjg_n=${GIT_CONFIG_COUNT:-0}
+    case "$_fjg_n" in '' | *[!0-9]*) _fjg_n=0 ;; esac
+    export "GIT_CONFIG_KEY_${_fjg_n}=$_fjg_cred.helper" "GIT_CONFIG_VALUE_${_fjg_n}="
+    export "GIT_CONFIG_KEY_$((_fjg_n + 1))=$_fjg_cred.helper" "GIT_CONFIG_VALUE_$((_fjg_n + 1))=$_fjg_helper"
+    export GIT_CONFIG_COUNT=$((_fjg_n + 2))
     # Which repos: asked of Forgejo as the bot, for the session card only. The token travels in a
     # header read from stdin (`-H @-`), never in curl's arguments. Any failure leaves it empty.
     if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
@@ -61,5 +71,5 @@ if [ -n "$JAIL_FORGEJO_SCOPE" ]; then
   fi
 fi
 export JAIL_FORGEJO_SCOPE JAIL_FORGEJO_REPOS
-unset _fjg_host _fjg_file _fjg_cred _fjg_helper
+unset _fjg_host _fjg_file _fjg_cred _fjg_helper _fjg_n
 true

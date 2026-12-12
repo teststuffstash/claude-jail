@@ -145,7 +145,16 @@ if ! holder=$(lock_take "$LOCK"); then
 fi
 trap cleanup EXIT
 
-AUDIT_DIRS=()
+# The name picks the Forgejo bot, so it must stay bound to one project. The binding in
+# .codex-jail/NAME above is inside the jail's own mount; this copy is not.
+if [[ -f $RUN_DIR/project-path && $(<"$RUN_DIR/project-path") != "$JAIL_PROJECT" ]]; then
+  echo 'This jail name belongs to another project; choose a different --name.' >&2
+  exit 2
+fi
+printf '%s\n' "$JAIL_PROJECT" > "$RUN_DIR/project-path"
+
+# Audited whatever .git is now: a session can `git init` a project that had none.
+AUDIT_DIRS=("$JAIL_PROJECT")
 git_dir="$JAIL_PROJECT/.git"
 if [[ -d $git_dir && ! -L $git_dir ]]; then
   if [[ -L $git_dir/hooks ]]; then
@@ -154,7 +163,6 @@ if [[ -d $git_dir && ! -L $git_dir ]]; then
   fi
   mkdir -p "$git_dir/hooks"                            # docker would create a missing source root-owned
   opts+=(-v "$git_dir/hooks:$JAIL_WORKDIR/.git/hooks:ro")
-  AUDIT_DIRS=("$JAIL_PROJECT")
 fi
 AUDIT_SNAP="$RUN_DIR/git-audit.json"
 git_audit() { # <when> — as in tools/stack-jail.sh
@@ -179,7 +187,12 @@ fi
 # One read-only file in the container, never an environment variable (tools/forgejo-mint.sh);
 # the scope name, which is no secret, travels as JAIL_FORGEJO_SCOPE. Never fatal; a name that
 # cannot be a scope, or one with no bot, gets no credential. Not for --login.
-if [[ $login == 0 ]]; then
+# Not when the project is, holds or lies in the homelab checkout: that session could rewrite the
+# helper this launcher runs at exit.
+fj_ok=1
+case "$ROOT/homelab/" in "$JAIL_PROJECT"/*) fj_ok=0;; esac
+case "$JAIL_PROJECT/" in "$ROOT/homelab"/*) fj_ok=0;; esac
+if [[ $login == 0 && $fj_ok == 1 ]]; then
   forgejo_mint "$name" codex "$ROOT/homelab"
   if [[ -n $FORGEJO_TOKEN_FILE ]]; then
     opts+=(-v "$FORGEJO_TOKEN_FILE:/run/secrets/forgejo-token:ro" -e "JAIL_FORGEJO_SCOPE=$FORGEJO_SCOPE")

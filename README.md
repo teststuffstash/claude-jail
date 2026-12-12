@@ -143,6 +143,9 @@ could leave behind for the host. The ideas come from the work variant (see `CLAU
   What the audit does not close: it runs when the session ENDS. While the session runs, a key
   it writes into a repo's `.git/config` is live for any host or mono-jail git command in that
   same checkout. Do not run git in a stack's checkout from elsewhere while its jail is open.
+  It also ends early when the launcher alone is killed (TERM, a closed terminal) while the
+  container lives on: the token is revoked and the lock released, the audit waits for the next
+  launch.
 - **Scoped Codex project jails** (`tools/codex-jail.sh` without `--mono`) get the same three:
   the lock (per `--name`, under `~/.local/state/claude-jail/codex-<name>/`), the read-only
   `.git/hooks` and the audit.
@@ -308,7 +311,13 @@ next launch of the scope revokes the token and removes it. In the container,
 [tools/forgejo-git.sh](tools/forgejo-git.sh) adds a credential helper for the Forgejo host
 only and rewrites its SSH URLs to HTTPS, in the container's own `~/.gitconfig`: a mounted
 checkout's `.git/config` is not touched and holds no token. Bot commits are unsigned. The
-host needs `timeout`, and `curl` and `jq` or homelab's devbox. Forgejo users and repositories
+host needs `timeout`, and `curl` and `jq` or homelab's devbox. A launch whose mounts include
+the homelab checkout read-write (the `platform` stack, a Codex project jail on `homelab`)
+is never given a token: its session holds `tofu/kubeconfig` and could rewrite the helper the
+launcher runs at exit. That session can still edit what the NEXT launch of any stack runs on
+the host (the mint helper here, `devbox run` in `stack-jail.sh` before it): the homelab
+checkout is launcher code, and mounting it read-write into a scoped jail is an open hole this
+change does not close. Forgejo users and repositories
 are declared in homelab's
 [`tofu/forgejo`](https://github.com/teststuffstash/homelab/blob/master/tofu/forgejo/README.md).
 No jail gets a standing Forgejo API token from `.env`: repositories are created by that

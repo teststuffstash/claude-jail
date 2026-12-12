@@ -403,7 +403,10 @@ fi
 # (tools/forgejo-mint.sh says why a file and not an environment variable); the scope name, which
 # is no secret, travels as JAIL_FORGEJO_SCOPE. Never fatal. Not for --login: nothing pushes there.
 export JAIL_FORGEJO_SCOPE=""
-if [[ $LOGIN == 0 ]]; then
+# Not for a stack that mounts the homelab checkout read-write either (platform): its session
+# could rewrite the helper this launcher runs at exit, and holds the kubeconfig the helper mints
+# with, so a per-scope token would bound nothing there.
+if [[ $LOGIN == 0 && " $MOUNTS " != *" homelab "* ]]; then
   _fj_label="$RUNTIME"; [[ $SECOND == 0 ]] || _fj_label=second
   forgejo_mint "$STACK" "$_fj_label" "$HOMELAB"
   if [ -n "$FORGEJO_TOKEN_FILE" ]; then

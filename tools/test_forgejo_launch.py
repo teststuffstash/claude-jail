@@ -48,6 +48,8 @@ for arg in sys.argv[1:]:
         mode = oct(source.stat().st_mode & 0o777)
         seen = ("token " if source.read_text() == os.environ["EXPECT_TOKEN"] else "wrong ") + mode
 Path(os.environ["SEEN"]).write_text(seen)
+if os.environ.get("PLANT_INIT"):
+    subprocess.run(["git", "init", "-q", os.environ["PLANT_INIT"]], check=True)
 if os.environ.get("PLANT"):
     subprocess.run(["git", "-C", os.environ["PLANT"], "config", "core.fsmonitor", "/tmp/x.sh"], check=True)
 print(json.dumps(sys.argv[1:]))
@@ -195,19 +197,30 @@ class StackLaunchTest(Fixture):
     def test_a_leftover_of_a_dead_launcher_is_revoked_and_removed_a_live_one_is_left_alone(self):
         base = self.run_dir / "claude-jail"
         dead, live = base / "forgejo-oracle.999999999", base / f"forgejo-oracle.{os.getpid()}"
-        for d, token_id in ((dead, "55"), (live, "56")):
+        recycled = base / f"forgejo-oracle.{os.getppid()}"  # a live pid, but not the process that wrote it
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True, env={"LC_ALL": "C"}).stdout  # noqa: S603, S607
+        for d, token_id, owner in ((dead, "55", "Thu Jan  1 00:00:00 1970\n"), (live, "56", started), (recycled, "57", "Thu Jan  1 00:00:00 1970\n")):
             d.mkdir(parents=True)
             (d / "id").write_text(token_id + "\n")
+            (d / "owner").write_text(owner)
             (d / "token").write_text("an-old-token")
         other = base / "forgejo-oracle-two.999999999"  # another scope: not this launch's to touch
         other.mkdir()
         result = self.stack()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls()[0], "revoke oracle 55")
+        self.assertEqual(sorted(self.calls()[:2]), ["revoke oracle 55", "revoke oracle 57"])
         self.assertNotIn("revoke oracle 56", self.calls())
         self.assertFalse(dead.exists())
+        self.assertFalse(recycled.exists())
         self.assertTrue((live / "token").exists())
         self.assertTrue(other.exists())
+
+    def test_a_stack_that_mounts_the_homelab_checkout_gets_no_mint(self):
+        stacks = {"stacks": [{"name": "oracle", "repos": ["oracle-fleet", "homelab"]}]}
+        (self.root / "homelab/agents/stacks.json").write_text(json.dumps(stacks))
+        result = self.stack()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_login_mints_nothing(self):
         result = self.stack("--login")
@@ -272,6 +285,29 @@ class CodexProjectTest(Fixture):
         self.assertIn("git audit (after session)", result.stderr)
         self.assertIn("core.fsmonitor", result.stderr)
 
+    def test_a_project_that_becomes_a_repository_during_the_session_is_audited(self):
+        plain = self.root / "notes"
+        plain.mkdir()
+        result = self.launch("codex-jail.sh", "--project", str(plain), "--name", "notes", PLANT_INIT=str(plain), PLANT=str(plain))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("notes/.git was none, is now dir", result.stderr)
+
+    def test_the_homelab_checkout_as_the_project_gets_no_mint(self):
+        subprocess.run(["git", "init", "-q", str(self.root / "homelab")], check=True, env=self.env)  # noqa: S603, S607
+        result = self.launch("codex-jail.sh", "--project", str(self.root / "homelab"), "--name", "life-codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_name_stays_bound_to_its_project_when_the_binding_inside_the_jail_mount_is_removed(self):
+        self.assertEqual(self.codex("--name", "life-codex").returncode, 0)
+        (self.root / ".codex-jail/life-codex/project-path").unlink()
+        other = self.root / "other"
+        other.mkdir()
+        self.log.unlink()
+        result = self.launch("codex-jail.sh", "--project", str(other), "--name", "life-codex")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.calls(), [])
+
     def test_a_symlinked_hooks_directory_stops_the_launch(self):
         hooks = self.project / ".git/hooks"
         shutil.rmtree(hooks, ignore_errors=True)
@@ -316,9 +352,20 @@ class InContainerRoutingTest(unittest.TestCase):
         }
         (self.home / ".gitconfig").write_text(f"[credential]\n\thelper = store --file {self.home}/.git-credentials\n")
 
-    def source(self, shell: str = "sh", **env: str) -> subprocess.CompletedProcess:
-        script = f'. "{TOOLS}/forgejo-git.sh"; echo "scope=[$JAIL_FORGEJO_SCOPE] repos=[$JAIL_FORGEJO_REPOS]"'
+    def source(self, shell: str = "sh", then: str = "", **env: str) -> subprocess.CompletedProcess:
+        script = f'. "{TOOLS}/forgejo-git.sh"; echo "scope=[$JAIL_FORGEJO_SCOPE] repos=[$JAIL_FORGEJO_REPOS]"; {then}'
         return subprocess.run([shell, "-euc", script], env={**self.env, **env}, text=True, capture_output=True)  # noqa: S603
+
+    def test_a_helper_planted_in_a_checkout_config_is_not_handed_the_token(self):
+        repo = self.home / "repo"
+        self.git("init", "-q", str(repo))
+        self.git("config", "credential.helper", f"store --file {self.home}/planted", cwd=repo)
+        approve = f'printf \'protocol=https\\nhost={self.HOST}\\nusername=jail-life-codex\\npassword=%s\\n\\n\' "$(cat "$JAIL_FORGEJO_TOKEN_FILE")"'
+        result = self.source(then=f'cd "{repo}" && {approve} | git credential approve', JAIL_FORGEJO_SCOPE="life-codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / "planted").exists())
+        # A session that drops the exported config still has the file-level routing.
+        self.assertIn(f"password={TOKEN}\n", self.fill(self.HOST).stdout)
 
     def git(self, *args: str, stdin: str = "", cwd: Path | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *args], input=stdin, env=self.env, text=True, capture_output=True, cwd=cwd or self.home)  # noqa: S603, S607

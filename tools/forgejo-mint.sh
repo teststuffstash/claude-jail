@@ -2,7 +2,10 @@
 # forgejo-mint — sourced by the scoped launchers (tools/stack-jail.sh, tools/codex-jail.sh): the
 # Forgejo credential of a SCOPED jail, minted when it launches and revoked when its launcher exits
 # (homelab ADR-174). The minting itself is homelab's scripts/forgejo-jail-token.sh, which runs on
-# the HOST: it reads a cluster Secret no scoped jail can reach, so a jail cannot mint for itself.
+# the HOST: it reads a cluster Secret with the admin kubeconfig, which a scoped jail does not
+# hold — except a jail that mounts the homelab checkout read-write (the platform stack): that
+# one holds tofu/kubeconfig and could also rewrite the helper, so the launchers never mint for a
+# launch whose mounts include that checkout.
 #
 #   forgejo_mint <scope> <label> <homelab checkout>
 #       On success sets FORGEJO_SCOPE, FORGEJO_TOKEN_ID and FORGEJO_TOKEN_FILE; otherwise leaves
@@ -43,6 +46,8 @@ _fj_helper() { # <verb> <scope> [args…] → the helper's stdout and exit statu
   fi
 }
 
+_fj_proc_start() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null; }   # <pid> → empty when there is no such process
+
 _fj_base() { # the directory that holds the per-launch token directories
   local run="${XDG_RUNTIME_DIR:-}"
   if [[ -n $run && -d $run && -w $run ]]; then
@@ -57,7 +62,7 @@ _fj_manual() { # <scope> <id> → the hand command for a token that could not be
 }
 
 forgejo_mint() { # <scope> <label> <homelab checkout>
-  local scope="$1" label="$2" base d pid id tok out err rc=0
+  local scope="$1" label="$2" base d pid owner id tok out err rc=0
   FORGEJO_SCOPE="" FORGEJO_TOKEN_ID="" FORGEJO_TOKEN_FILE="" _FJ_DIR=""
   _FJ_HOMELAB="$3"
   # The helper's own rule for a scope; anything else cannot name a bot, so nothing is called.
@@ -75,8 +80,10 @@ forgejo_mint() { # <scope> <label> <homelab checkout>
     [ -d "$d" ] && [ ! -L "$d" ] || continue
     pid="${d##*.}"
     [[ $pid =~ ^[0-9]+$ ]] || continue
-    # Alive = left alone. Our own pid on a leftover is a recycled one: that launcher is gone.
-    [[ $pid == "$$" ]] || ! kill -0 "$pid" 2>/dev/null || continue
+    # Its launcher alive = left alone. Alive means the same pid AND the same start time as the
+    # `owner` line records (the lock's test, tools/stack-lock.sh): a recycled pid is not it.
+    owner="$(cat "$d/owner" 2>/dev/null || true)"
+    if [[ $pid != "$$" && -n $owner && "$(_fj_proc_start "$pid")" == "$owner" ]]; then continue; fi
     rm -f "$d/token"
     id="$(cat "$d/id" 2>/dev/null || true)"
     if [[ $id =~ ^[0-9]+$ ]] && ! _fj_helper revoke "$scope" "$id" >/dev/null 2>&1; then
@@ -114,7 +121,8 @@ forgejo_mint() { # <scope> <label> <homelab checkout>
   d="$base/forgejo-$scope.$$"
   FORGEJO_SCOPE="$scope" FORGEJO_TOKEN_ID="$id" _FJ_DIR="$d"
   # printf is a shell builtin: the token reaches the file without ever being an argument.
-  if ! (umask 077 && rm -rf "$d" && mkdir "$d" && printf '%s\n' "$id" > "$d/id" && printf '%s' "$tok" > "$d/token"); then
+  if ! (umask 077 && rm -rf "$d" && mkdir "$d" && printf '%s\n' "$id" > "$d/id" &&
+    _fj_proc_start "$$" > "$d/owner" && printf '%s' "$tok" > "$d/token"); then
     tok=""
     _fj_warn "cannot write the token file under $base — launching WITHOUT a Forgejo credential"
     forgejo_revoke
@@ -142,7 +150,8 @@ forgejo_revoke() {
     echo "    (the next launch of this scope retries; homelab sweeps it once it is 72 h old)" >&2
     # Without a directory the next launch would have nothing to retry from.
     if [ -n "$_FJ_DIR" ] && [ ! -d "$_FJ_DIR" ]; then
-      (umask 077 && mkdir -p "$_FJ_DIR" && printf '%s\n' "$FORGEJO_TOKEN_ID" > "$_FJ_DIR/id") 2>/dev/null || true
+      (umask 077 && mkdir -p "$_FJ_DIR" && printf '%s\n' "$FORGEJO_TOKEN_ID" > "$_FJ_DIR/id" &&
+        _fj_proc_start "$$" > "$_FJ_DIR/owner") 2>/dev/null || true
     fi
   fi
   FORGEJO_TOKEN_ID=""

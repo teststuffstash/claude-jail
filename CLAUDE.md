@@ -48,4 +48,6 @@ seat card by design.
   scope has a bot user (`jail-<scope>`: the stack name, or a Codex project jail's `--name`) gets
   that bot's token: its launcher mints it at launch, hands it over as one read-only file and
   revokes it on exit (`tools/forgejo-mint.sh`, homelab ADR-174); a scope with no bot holds no
-  Forgejo credential. A scoped jail can never mint: the helper runs on the host.
+  Forgejo credential. Minting runs on the host with the admin kubeconfig; a launch that mounts
+  the homelab checkout read-write (the platform stack) holds that kubeconfig, so it is never
+  given a bot token and is not bounded by this rule's first sentence.
