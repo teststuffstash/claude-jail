@@ -79,6 +79,19 @@ check() {
 # The claude jail images, by compose service. Codex images carry no claude and are not members.
 IMAGE_SERVICES=(claude stack)
 
+# The service's own image: its `image:` if set, else compose's default <project>-<service>. Not
+# `config --images <svc>`: that also lists the images of the services it depends on (browser).
+image_of() {
+  "${compose[@]}" config --format json 2>/dev/null | python3 -c '
+import json, sys
+d, svc = json.load(sys.stdin), sys.argv[1]
+s = d["services"].get(svc)
+if s is None:
+    sys.exit(1)
+print(s.get("image") or f"{d['"'"'name'"'"']}-{svc}")
+' "$1"
+}
+
 record_images() {
   local out="$DIR/textfile" tmp svc img created ts ver n=0
   mkdir -p "$out"
@@ -89,7 +102,7 @@ record_images() {
     echo "# TYPE jail_image_built_timestamp_seconds gauge"
   } >"$tmp"
   for svc in "${IMAGE_SERVICES[@]}"; do
-    img="$("${compose[@]}" config --images "$svc" 2>/dev/null | head -n1)" || img=""
+    img="$(image_of "$svc")" || img=""
     created="$(docker image inspect -f '{{.Created}}' "$img" 2>/dev/null)" || {
       echo "jail-metrics: $svc: no built image${img:+ ($img)} — skipped" >&2
       continue

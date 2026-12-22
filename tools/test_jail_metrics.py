@@ -129,8 +129,7 @@ class ScriptTest(unittest.TestCase):
 IMAGE_STUB = """#!/bin/sh
 echo "$@" >> "{calls}"
 case "$*" in
-  *"config --images claude") echo projects-claude ;;
-  *"config --images stack") echo projects-stack ;;
+  *"config --format json") echo '{{"name": "projects", "services": {{"browser": {{"image": "mcr.microsoft.com/playwright/mcp:v0.0.83"}}, "claude": {{"depends_on": {{"browser": {{}}}}}}, "stack": {{}}}}}}' ;;
   "image inspect -f {{{{.Created}}}} projects-claude") echo 2026-12-22T10:00:00.123456789Z ;;
   "image inspect -f {{{{.Created}}}} projects-stack") {stack} ;;
   "run "*projects-claude*" --version") echo "2.1.347 (Claude Code)" ;;
