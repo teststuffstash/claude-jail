@@ -11,6 +11,8 @@
 #   tools/jail-metrics.sh check           re-run that proof against the running exporter
 #   tools/jail-metrics.sh down            stop + remove it
 #   tools/jail-metrics.sh status | logs [-f] | pull
+#   tools/jail-metrics.sh rebuild [build flags]   build the claude jail images, then record them
+#   tools/jail-metrics.sh image           record the built images' claude-code version (no build)
 #
 # Two public certificates cross between the machines and no private key ever does: the scraper
 # gets server.crt (and verifies it with server name `jail-node-exporter`, so the address is not
@@ -20,6 +22,13 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 CONTAINER=jail-node-exporter
 SERVER_NAME=jail-node-exporter
+# `image` writes one textfile-collector sample per claude jail image (service claude, stack):
+#   jail_image_built_timestamp_seconds{service,tool="claude-code",version} <image build time>
+# homelab's version-set belt reads it as the seat's member (VersionSetBehindPin: "rebuild the
+# jail"). It is the BUILT image, not a running session: a stopped jail is not a stale member, and
+# a rebuild clears the verdict at once. The file lives in $DIR/textfile/ (mode 0755: the exporter
+# runs as nobody) and survives until the next `image`; `rebuild` is build + image in one step.
+#
 # Exported: the compose service's bind mounts and listen port read the same two variables.
 export JAIL_METRICS_DIR="${JAIL_METRICS_DIR:-$ROOT/.node-exporter}"
 export JAIL_METRICS_PORT="${JAIL_METRICS_PORT:-9100}"
@@ -67,7 +76,46 @@ check() {
   echo "jail-metrics: up on :$JAIL_METRICS_PORT — clients without a certificate from the trusted CA are refused"
 }
 
+# The claude jail images, by compose service. Codex images carry no claude and are not members.
+IMAGE_SERVICES=(claude stack)
+
+record_images() {
+  local out="$DIR/textfile" tmp svc img created ts ver n=0
+  mkdir -p "$out"
+  chmod 755 "$out"
+  tmp="$(mktemp "$out/.jail-image.XXXXXX")"
+  {
+    echo "# HELP jail_image_built_timestamp_seconds Build time of a claude jail image, labelled with the claude-code it ships."
+    echo "# TYPE jail_image_built_timestamp_seconds gauge"
+  } >"$tmp"
+  for svc in "${IMAGE_SERVICES[@]}"; do
+    img="$("${compose[@]}" config --images "$svc" 2>/dev/null | head -n1)" || img=""
+    created="$(docker image inspect -f '{{.Created}}' "$img" 2>/dev/null)" || {
+      echo "jail-metrics: $svc: no built image${img:+ ($img)} — skipped" >&2
+      continue
+    }
+    ts="$(date -d "$created" +%s)" || die "$svc: cannot parse the image build time '$created'"
+    ver="$(docker run --rm --pull never --network none --entrypoint /home/node/.local/bin/claude "$img" --version 2>/dev/null \
+      | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' | head -n1)" || ver=""
+    [ -n "$ver" ] || die "$svc: '$img' has no runnable claude --version"
+    printf 'jail_image_built_timestamp_seconds{service="%s",tool="claude-code",version="%s"} %s\n' "$svc" "$ver" "$ts" >>"$tmp"
+    echo "jail-metrics: $svc ($img) ships claude-code $ver, built $created" >&2
+    n=$((n + 1))
+  done
+  [ "$n" -gt 0 ] || { rm -f "$tmp"; die "no claude jail image is built — run: tools/jail-metrics.sh rebuild"; }
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$out/jail-image.prom"
+}
+
 case "${1:-}" in
+  rebuild)
+    shift
+    "${compose[@]}" build "$@" "${IMAGE_SERVICES[@]}"
+    record_images
+    ;;
+  image)
+    record_images
+    ;;
   init)
     need openssl
     [ ! -e "$DIR/server.key" ] || [ "${2:-}" = --force ] \
@@ -115,6 +163,8 @@ MSG
     ;;
   up)
     require_trust
+    mkdir -p "$DIR/textfile"   # the textfile collector's mount (create_host_path: false)
+    chmod 755 "$DIR/textfile"
     # --force-recreate: each PEM is a single-file bind mount pinned to an inode, so a replaced
     # certificate only reaches the exporter through a new container.
     "${compose[@]}" up -d --quiet-pull --force-recreate node-exporter
@@ -140,7 +190,7 @@ MSG
     "${compose[@]}" pull node-exporter
     ;;
   *)
-    sed -n '2,19p' "$0" >&2
+    sed -n '2,20p' "$0" >&2
     exit 2
     ;;
 esac

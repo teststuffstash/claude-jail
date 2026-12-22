@@ -181,6 +181,7 @@ services:
       - --path.udev.data=/host/run/udev/data
       - --web.listen-address=:${JAIL_METRICS_PORT:-9100}
       - --web.config.file=/etc/node-exporter/web.yml
+      - --collector.textfile.directory=/textfile
     network_mode: host
     pid: host
     volumes:
@@ -189,6 +190,8 @@ services:
       - {type: bind, source: "${JAIL_METRICS_DIR:-${HOME}/Projects/.node-exporter}/server.crt", target: /etc/node-exporter/server.crt, read_only: true, bind: {create_host_path: false}}
       - {type: bind, source: "${JAIL_METRICS_DIR:-${HOME}/Projects/.node-exporter}/server.key", target: /etc/node-exporter/server.key, read_only: true, bind: {create_host_path: false}}
       - {type: bind, source: "${JAIL_METRICS_DIR:-${HOME}/Projects/.node-exporter}/client-ca.crt", target: /etc/node-exporter/client-ca.crt, read_only: true, bind: {create_host_path: false}}
+      # tools/jail-metrics.sh image writes the claude jail images' version here (homelab's version-set belt).
+      - {type: bind, source: "${JAIL_METRICS_DIR:-${HOME}/Projects/.node-exporter}/textfile", target: /textfile, read_only: true, bind: {create_host_path: false}}
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
