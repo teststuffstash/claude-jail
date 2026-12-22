@@ -92,6 +92,10 @@ main
 # In Claude Code: /login
 ```
 
+Later rebuilds: `tools/jail-metrics.sh rebuild` (build flags pass through, e.g. `--no-cache`)
+builds the `claude` and `stack` images and records the claude-code they ship for homelab's
+version-set belt; see [Host metrics](#host-metrics-node-exporter-mutual-tls-only).
+
 `main` publishes the Claude OAuth callback port `54545`. Authentication state is
 shared through `.claude-data/.credentials.json`; subsequent mono and stack sessions
 reuse it. A stack launcher also supports `--login` to publish the callback port,
@@ -490,7 +494,19 @@ tools/jail-metrics.sh server-cert      # print it: the scraper pins this certifi
 tools/jail-metrics.sh trust ca.pem     # the CA that signs the scraper's client certificate
 tools/jail-metrics.sh up               # start it, then prove it refuses a client with no certificate
 tools/jail-metrics.sh status | check | logs -f | down | pull
+tools/jail-metrics.sh rebuild [--no-cache]   # build the claude jail images, then record them
+tools/jail-metrics.sh image            # record the built images' claude-code version (no build)
 ```
+
+**The jail image's claude-code version.** homelab's version-set belt (`VersionSetBehindPin`,
+`argocd/resources/version-sets/`) holds the jail to the same claude-code as the cluster images.
+The jail is host-built, so the reading comes from here: `image` runs each built `claude`/`stack`
+image's own `claude --version` (no network) and writes
+`jail_image_built_timestamp_seconds{service,tool="claude-code",version}` (value = the image's
+build time) to `textfile/jail-image.prom`, which the exporter serves through its textfile
+collector. It reads the BUILT image, not a running jail: rebuilding clears the alert even with
+no jail running, and a jail started before the rebuild keeps its old binary until it restarts.
+A plain `docker compose build` records nothing, so the alert keeps firing until `image` runs.
 
 On the Prometheus side the scrape needs `scheme: https` and a TLS config with three things:
 this host's `server.crt` as the CA, `server_name: jail-node-exporter` (the certificate's

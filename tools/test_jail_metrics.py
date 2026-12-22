@@ -126,6 +126,81 @@ class ScriptTest(unittest.TestCase):
         self.assertRegex(calls[-1], r"rm -sf node-exporter$")
 
 
+IMAGE_STUB = """#!/bin/sh
+echo "$@" >> "{calls}"
+case "$*" in
+  *"config --images claude") echo projects-claude ;;
+  *"config --images stack") echo projects-stack ;;
+  "image inspect -f {{{{.Created}}}} projects-claude") echo 2026-12-22T10:00:00.123456789Z ;;
+  "image inspect -f {{{{.Created}}}} projects-stack") {stack} ;;
+  "run "*projects-claude*" --version") echo "2.1.347 (Claude Code)" ;;
+  "run "*projects-stack*" --version") echo "2.1.337 (Claude Code)" ;;
+esac
+"""
+
+
+class ImageRecordTest(unittest.TestCase):
+    """`image` / `rebuild`: the built claude jail images' claude-code version, for homelab's
+    version-set belt, as one node-exporter textfile the exporter (running as nobody) can read."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.state = self.tmp / "state"
+        self.calls = self.tmp / "docker.calls"
+        self.prom = self.state / "textfile" / "jail-image.prom"
+
+    def run_script(self, *args, stack="echo 2026-12-20T08:30:00Z"):
+        stub = self.tmp / "bin" / "docker"
+        stub.parent.mkdir(exist_ok=True)
+        stub.write_text(IMAGE_STUB.format(calls=self.calls, stack=stack))
+        stub.chmod(0o755)
+        env = {**os.environ, "PATH": f"{stub.parent}:{os.environ['PATH']}", "JAIL_METRICS_DIR": str(self.state)}
+        return subprocess.run(["bash", str(SCRIPT), *args], env=env, text=True, capture_output=True)
+
+    def test_image_writes_one_sample_per_built_image(self):
+        result = self.run_script("image")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = self.prom.read_text()
+        self.assertIn("# TYPE jail_image_built_timestamp_seconds gauge", text)
+        self.assertIn('jail_image_built_timestamp_seconds{service="claude",tool="claude-code",version="2.1.347"} 1797933600\n', text)
+        self.assertIn('jail_image_built_timestamp_seconds{service="stack",tool="claude-code",version="2.1.337"} 1797755400\n', text)
+        self.assertEqual(self.prom.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.prom.parent.stat().st_mode & 0o777, 0o755)
+        self.assertEqual([p.name for p in self.prom.parent.iterdir()], ["jail-image.prom"], "no temp file left behind")
+        runs = [c for c in self.calls.read_text().splitlines() if c.startswith("run ")]
+        for call in runs:
+            self.assertIn("--rm --pull never --network none", call)
+
+    def test_an_unbuilt_image_is_skipped_not_invented(self):
+        result = self.run_script("image", stack="exit 1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stack: no built image", result.stderr)
+        self.assertNotIn('service="stack"', self.prom.read_text())
+
+    def test_no_built_image_keeps_the_last_reading(self):
+        self.prom.parent.mkdir(parents=True)
+        self.prom.write_text("previous\n")
+        stub = self.tmp / "bin" / "docker"
+        stub.parent.mkdir()
+        stub.write_text(f'#!/bin/sh\necho "$@" >> "{self.calls}"\nexit 1\n')
+        stub.chmod(0o755)
+        env = {**os.environ, "PATH": f"{stub.parent}:{os.environ['PATH']}", "JAIL_METRICS_DIR": str(self.state)}
+        result = subprocess.run(["bash", str(SCRIPT), "image"], env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no claude jail image is built", result.stderr)
+        self.assertEqual(self.prom.read_text(), "previous\n")
+        self.assertEqual([p.name for p in self.prom.parent.iterdir()], ["jail-image.prom"])
+
+    def test_rebuild_builds_both_claude_images_with_the_flags_then_records(self):
+        result = self.run_script("rebuild", "--no-cache")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls.read_text().splitlines()
+        self.assertRegex(calls[0], r"^compose -f \S+/docker-compose\.yml build --no-cache claude stack$")
+        self.assertTrue(self.prom.exists())
+
+
 class ComposeServiceTest(unittest.TestCase):
     def setUp(self):
         match = re.search(r"^  node-exporter:\n((?:    .*\n|\n)+)", COMPOSE, re.M)
@@ -145,6 +220,13 @@ class ComposeServiceTest(unittest.TestCase):
         for line in mounts:
             self.assertIn("create_host_path: false", line)
             self.assertIn("read_only: true", line)
+
+    def test_textfile_collector_reads_a_mount_it_never_creates(self):
+        self.assertIn("--collector.textfile.directory=/textfile", self.service)
+        mounts = [line for line in self.service.splitlines() if "target: /textfile," in line]
+        self.assertEqual(len(mounts), 1)
+        self.assertIn("create_host_path: false", mounts[0])
+        self.assertIn("read_only: true", mounts[0])
 
     def test_not_started_by_a_jail_launch_and_not_published(self):
         self.assertIn("profiles: [metrics]", self.service)
